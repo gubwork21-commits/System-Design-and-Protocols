@@ -1,0 +1,82 @@
+# Default Helm values for the payment platform.
+# Production overrides live in values.prod.yaml.
+
+replicaCount: 1
+
+image:
+  registry: ghcr.io
+  repository: gubwork21-commits/payment-platform
+  tag: latest
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+env:
+  ENVIRONMENT: development
+  LOG_LEVEL: INFO
+  DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/payments
+  REDIS_URL: redis://redis:6379/0
+  MAX_RETRY_ATTEMPTS: "3"
+  QUEUE_POLL_INTERVAL: "0.1"
+  LOCK_TTL_MS: "30000"
+  RATE_LIMIT_STANDARD: "1000"
+  RATE_LIMIT_PREMIUM: "10000"
+  OUTBOX_POLL_INTERVAL: "0.5"
+  OUTBOX_BATCH_SIZE: "100"
+
+# Secrets referenced via the secret template (from a Secret, not values).
+secret:
+  name: payment-platform-secrets
+  SECRET_KEY: ""   # injected from values.prod.yaml / environment
+
+api:
+  replicas: 3
+  servicePort: 80
+  targetPort: 8000
+  resources:
+    requests: { cpu: "250m", memory: "512Mi" }
+    limits: { cpu: "1", memory: "1Gi" }
+  hpa:
+    minReplicas: 2
+    maxReplicas: 30
+    cpuTarget: 70          # scale up when CPU > 70%
+    rpsTarget: 1000        # scale up when RPS > 1000
+
+worker:
+  # Per-priority-class scaling (Redis queue depth).
+  classes:
+    P0: { replicas: 2, min: 2, max: 20, queueThreshold: 10 }
+    P1: { replicas: 2, min: 2, max: 15, queueThreshold: 50 }
+    P2: { replicas: 1, min: 1, max: 10, queueThreshold: 100 }
+    P3: { replicas: 1, min: 1, max: 5,  queueThreshold: 500 }
+  resources:
+    requests: { cpu: "250m", memory: "512Mi" }
+    limits: { cpu: "1", memory: "1Gi" }
+
+saga:
+  replicas: 1
+  resources:
+    requests: { cpu: "100m", memory: "256Mi" }
+    limits: { cpu: "500m", memory: "512Mi" }
+
+outbox:
+  replicas: 1
+  resources:
+    requests: { cpu: "100m", memory: "256Mi" }
+    limits: { cpu: "500m", memory: "512Mi" }
+
+ingress:
+  enabled: true
+  className: nginx
+  host: payments.example.com
+  annotations: {}
+
+podDisruptionBudget:
+  minAvailable: 1
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

@@ -1,0 +1,29 @@
+{{- range $cls, $cfg := .Values.worker.classes }}
+---
+# HPA per priority class, scaling on Redis queue depth for that class.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ printf "%s-worker-%s-hpa" (include "payment.fullname" $) ($cls | lower) }}
+  labels:
+    {{- include "payment.labels" $ | nindent 4 }}
+    payment-priority: {{ $cls }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ printf "%s-worker-%s" (include "payment.fullname" $) ($cls | lower) }}
+  minReplicas: {{ $cfg.min }}
+  maxReplicas: {{ $cfg.max }}
+  metrics:
+    - type: External
+      external:
+        metric:
+          name: payment_queue_depth
+          selector:
+            matchLabels:
+              queue: {{ $cls }}
+        target:
+          type: AverageValue
+          averageValue: {{ $cfg.queueThreshold }}
+{{- end }}

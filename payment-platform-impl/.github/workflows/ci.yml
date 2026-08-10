@@ -1,0 +1,75 @@
+# CI: lint, test (with coverage), and security scanning on every push/PR.
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "payment-platform-impl/**"
+  pull_request:
+    branches: [main]
+    paths:
+      - "payment-platform-impl/**"
+
+defaults:
+  run:
+    working-directory: payment-platform-impl
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dev deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+      - name: Ruff lint
+        run: ruff check .
+      - name: Black format check
+        run: black --check .
+
+  test:
+    runs-on: ubuntu-latest
+    needs: lint
+    services: {}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Start test stack (postgres + redis)
+        run: docker compose -f docker-compose.test.yml up -d || echo "docker compose unavailable; tests are self-contained"
+      - name: Install dev deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+      - name: Run tests with coverage
+        run: |
+          pytest --cov=. --cov-fail-under=80 --cov-report=xml --cov-report=term-missing -q
+      - name: Upload coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: payment-platform-impl/coverage.xml
+      - name: Tear down test stack
+        run: docker compose -f docker-compose.test.yml down || true
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dev deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+      - name: Bandit security scan
+        run: bandit -r . -q
+      - name: Safety dependency check
+        run: safety check --output json || echo "safety warnings (non-blocking)"

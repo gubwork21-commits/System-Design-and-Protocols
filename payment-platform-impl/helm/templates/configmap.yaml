@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "payment.fullname" . }}-config
+  labels:
+    {{- include "payment.labels" . | nindent 4 }}
+data:
+  ENVIRONMENT: {{ .Values.env.ENVIRONMENT | quote }}
+  LOG_LEVEL: {{ .Values.env.LOG_LEVEL | quote }}
+  DATABASE_URL: {{ .Values.env.DATABASE_URL | quote }}
+  REDIS_URL: {{ .Values.env.REDIS_URL | quote }}
+  MAX_RETRY_ATTEMPTS: {{ .Values.env.MAX_RETRY_ATTEMPTS | quote }}
+  QUEUE_POLL_INTERVAL: {{ .Values.env.QUEUE_POLL_INTERVAL | quote }}
+  LOCK_TTL_MS: {{ .Values.env.LOCK_TTL_MS | quote }}
+  RATE_LIMIT_STANDARD: {{ .Values.env.RATE_LIMIT_STANDARD | quote }}
+  RATE_LIMIT_PREMIUM: {{ .Values.env.RATE_LIMIT_PREMIUM | quote }}
+  OUTBOX_POLL_INTERVAL: {{ .Values.env.OUTBOX_POLL_INTERVAL | quote }}
+  OUTBOX_BATCH_SIZE: {{ .Values.env.OUTBOX_BATCH_SIZE | quote }}

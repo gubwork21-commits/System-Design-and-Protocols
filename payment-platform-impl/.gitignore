@@ -1,0 +1,49 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+.eggs/
+*.egg
+venv/
+.venv/
+env/
+.coverage
+htmlcov/
+coverage.xml
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+
+# Environment
+.env
+.env.*
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfplan
+
+# Secrets — NEVER commit
+*.pem
+*.key
+credentials
+secrets/
+
+# Logs
+*.log
+logs/
+
+# Test / build artifacts
+*.tar.gz
+*.zip
+
+# Allow the example env file
+!.env.example

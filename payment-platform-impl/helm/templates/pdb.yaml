@@ -1,0 +1,12 @@
+# PodDisruptionBudget for the API tier so voluntary disruptions keep availability.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "payment.fullname" . }}-api-pdb
+  labels:
+    {{- include "payment.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "payment.name" . }}-api

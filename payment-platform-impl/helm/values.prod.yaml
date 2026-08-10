@@ -1,0 +1,45 @@
+# Production overrides for the payment platform.
+image:
+  tag: latest
+  pullPolicy: Always
+
+imagePullSecrets:
+  - name: ghcr-pull
+
+env:
+  ENVIRONMENT: production
+  LOG_LEVEL: INFO
+  MAX_RETRY_ATTEMPTS: "3"
+  OUTBOX_POLL_INTERVAL: "0.5"
+
+secret:
+  name: payment-platform-secrets
+  # In production set these via a managed secret / sealed secret.
+  SECRET_KEY: ""   # set externally
+
+api:
+  replicas: 6
+  hpa:
+    minReplicas: 6
+    maxReplicas: 60
+    cpuTarget: 70
+    rpsTarget: 1000
+
+worker:
+  classes:
+    P0: { replicas: 4, min: 2, max: 20, queueThreshold: 10 }
+    P1: { replicas: 4, min: 2, max: 15, queueThreshold: 50 }
+    P2: { replicas: 2, min: 1, max: 10, queueThreshold: 100 }
+    P3: { replicas: 1, min: 1, max: 5,  queueThreshold: 500 }
+
+saga:
+  replicas: 2
+outbox:
+  replicas: 2
+
+ingress:
+  enabled: true
+  host: payments.example.com
+
+podDisruptionBudget:
+  minAvailable: 1

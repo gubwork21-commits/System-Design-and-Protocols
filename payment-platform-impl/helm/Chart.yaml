@@ -1,0 +1,7 @@
+apiVersion: v2
+name: payment-platform
+description: High-volume payment platform (FastAPI + QoS worker + saga + outbox)
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+kubeVersion: ">=1.26.0"
