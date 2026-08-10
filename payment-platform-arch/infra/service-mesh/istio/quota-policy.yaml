@@ -1,0 +1,99 @@
+# Per-tenant admission quotas enforced at the SERVICE MESH (admission) layer,
+# NOT inside the queue — this is the primary noisy-neighbor defense.
+#
+# WHY ADMISSION, NOT THE QUEUE:
+#   Quotas are applied BEFORE traffic reaches the priority queue or workers. A single
+#   aggressive tenant is therefore throttled (HTTP 429) at the mesh boundary and can never
+#   flood the P0/P1 queues that serve everyone. If quotas lived inside the queue instead,
+#   the flood would already have consumed broker capacity, latency, and P0 headroom before
+#   it was rejected — starving well-behaved tenants (the classic "noisy neighbor").
+#
+# Two mechanisms work together:
+#   1) QuotaSpec + QuotaSpecBinding (config.istio.io) — declares the quota dimensions and
+#      binds them to the payment API service for mesh accounting.
+#   2) EnvoyFilter (networking.istio.io) — enforces a hard per-tenant token-bucket at the
+#      data plane, with per-tenant budgets (standard vs premium) keyed on x-merchant-id.
+#
+# Rate-limit service expects these descriptors. Per-tenant budgets:
+#   standard tenant : 1,000 req/min  (≈ 16 TPS)
+#   premium tenant  : 10,000 req/min (≈ 166 TPS)
+
+apiVersion: config.istio.io/v1alpha2
+kind: quota
+metadata:
+  name: payments-request
+  namespace: payments
+spec:
+  dimensions:
+    source: source.workload.name
+    tenant: request.headers["x-merchant-id"] | "unknown"
+    priority: request.headers["x-priority"] | "P1"
+---
+# Per-tenant request quota, bucketed by priority header. The actual token budget
+# (e.g. allowed_requests_per_sec per tenant) is enforced by the external rate-limit
+# service that the EnvoyFilter below points at; QuotaSpec drives MeshConfig accounting.
+apiVersion: config.istio.io/v1alpha2
+kind: QuotaSpec
+metadata:
+  name: payments-quota-spec
+  namespace: payments
+spec:
+  rules:
+    - match:
+        destination: api-charges.default.svc.cluster.local
+      quotas:
+        - quota: requestcount
+          charge: "1"
+---
+# Bind the per-tenant quota to the API services.
+apiVersion: config.istio.io/v1alpha2
+kind: QuotaSpecBinding
+metadata:
+  name: payments-quota-binding
+  namespace: payments
+spec:
+  services:
+    - name: api-charges
+      namespace: payments
+    - name: api-settlements
+      namespace: payments
+  quotaSpecs:
+    - name: payments-quota-spec
+      namespace: payments
+---
+# EnvoyFilter: enforce a hard per-tenant token-bucket admission cap at the data plane.
+# Each distinct x-merchant-id gets its own token bucket; over-quota returns 429 with
+# Retry-After. This is the "at admission, not the queue" enforcement point.
+apiVersion: networking.istio.io/v1alpha3
+kind: EnvoyFilter
+metadata:
+  name: per-tenant-admission-rate-limit
+  namespace: payments
+spec:
+  configPatches:
+    - applyTo: HTTP_FILTER
+      match:
+        context: SIDECAR_INBOUND
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+              subFilter:
+                name: envoy.filters.http.router
+      patch:
+        operation: INSERT_BEFORE
+        value:
+          name: envoy.filters.http.ratelimit
+          typed_config:
+            "@type": type.googleapis.com/envoy.extensions.filters.http.ratelimit.v3.RateLimit
+            domain: payments-mesh
+            rate_limit_service:
+              grpc_service:
+                envoy_grpc:
+                  cluster_name: rate_limit_cluster
+              transport_api_version: V3
+            # Per-tenant descriptors, defined on the external rate-limit server:
+            #   standard tenant:  { domain: payments-mesh, key: x-merchant-id, value: <tenant> }
+            #                      -> 1000 req/min (allow 2x burst = 2000)
+            #   premium tenant:   { ... value: <tenant> } -> 10000 req/min (allow 2x burst)
+            # Over-quota requests get HTTP 429 + Retry-After BEFORE they reach the queue.

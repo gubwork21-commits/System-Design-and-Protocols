@@ -1,0 +1,194 @@
+# Envoy L7 load balancer / edge proxy config.
+# Weighted round-robin clusters, circuit breaking, retry-with-per-try-timeout, health checks,
+# and coarse rate limiting. Paired with NLB at the TCP edge and Istio at the mesh data plane.
+# References: https://www.envoyproxy.io/docs/envoy/latest/
+
+admin:
+  address:
+    socket_address: { address: 0.0.0.0, port_value: 9901 }
+
+static_resources:
+  listeners:
+    - name: edge_https
+      address:
+        socket_address: { address: 0.0.0.0, port_value: 443 }
+      filter_chains:
+        - transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+              common_tls_context:
+                tls_certificates:
+                  - certificate_chain: { filename: "/run/secrets/tls/cert.pem" }
+                    private_key: { filename: "/run/secrets/tls/key.pem" }
+          filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: edge
+                http2_protocol_options: {}
+                drain_timeout: 5s
+                access_log:
+                  - name: envoy.access_loggers.stdout
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+                      log_format:
+                        json_format:
+                          ts: "%START_TIME%"
+                          method: "%REQ(:METHOD)%"
+                          path: "%REQ(X-ENVOY-ORIGINAL-PATH?:PATH)%"
+                          status: "%RESPONSE_CODE%"
+                          duration: "%DURATION%"
+                          upstream: "%UPSTREAM_CLUSTER%"
+                          bytes_received: "%BYTES_RECEIVED%"
+                          bytes_sent: "%BYTES_SENT%"
+                route_config:
+                  name: edge_routes
+                  virtual_hosts:
+                    - name: payment
+                      domains: ["*"]
+                      routes:
+                        - match: { prefix: "/v1/charges" }
+                          route:
+                            weighted_clusters:
+                              clusters:
+                                - name: api_charges_v1
+                                  weight: 90        # canary/split: 90/10
+                                - name: api_charges_v2
+                                  weight: 10
+                            # Retry policy: on 5xx, 3 attempts, per-try timeout 2s.
+                            retry_policy:
+                              retry_on: "reset,connect-failure,5xx"
+                              num_retries: 3
+                              per_try_timeout: 2s
+                              retry_host_predicate:
+                                - name: envoy.retry_host_predicates.previous_hosts
+                              retry_back_off: { base_interval: 0.1s, max_interval: 1.0s }
+                        - match: { prefix: "/v1/settlements" }
+                          route:
+                            cluster: api_settlements
+                            retry_policy:
+                              retry_on: "reset,connect-failure,5xx"
+                              num_retries: 3
+                              per_try_timeout: 2s
+                        - match: { prefix: "/healthz" }
+                          route: { cluster: api_health }
+                http_filters:
+                  # Rate limiting keyed on x-merchant-id (per-tenant admission control).
+                  - name: envoy.filters.http.ratelimit
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.ratelimit.v3.RateLimit
+                      domain: payments-edge
+                      rate_limit_service:
+                        grpc_service:
+                          envoy_grpc: { cluster_name: rate_limiter }
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+
+  clusters:
+    - name: api_charges_v1
+      type: STRICT_DNS
+      connect_timeout: 1s
+      lb_policy: LEAST_REQUEST        # power-of-two-choices; better tail latency
+      load_assignment:
+        cluster_name: api_charges_v1
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: api-charges-v1, port_value: 8080 }
+      health_checks:
+        timeout: 5s
+        interval: 10s
+        unhealthy_threshold: 3
+        healthy_threshold: 2
+        http_health_check:
+          path: /healthz
+      # Circuit breaker thresholds (soft limits -> 503 under overload).
+      circuit_breakers:
+        thresholds:
+          - max_connections: 10000
+            max_pending_requests: 5000
+            max_requests: 50000
+            max_retries: 3
+      outlier_detection:              # passive health via ejection
+        consecutive_5xx: 5
+        interval: 5s
+        base_ejection_time: 30s
+        max_ejection_percent: 50
+    - name: api_charges_v2
+      type: STRICT_DNS
+      connect_timeout: 1s
+      lb_policy: LEAST_REQUEST
+      load_assignment:
+        cluster_name: api_charges_v2
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: api-charges-v2, port_value: 8080 }
+      health_checks:
+        timeout: 5s
+        interval: 10s
+        unhealthy_threshold: 3
+        healthy_threshold: 2
+        http_health_check:
+          path: /healthz
+      circuit_breakers:
+        thresholds:
+          - max_connections: 10000
+            max_pending_requests: 5000
+            max_requests: 50000
+            max_retries: 3
+      outlier_detection:
+        consecutive_5xx: 5
+        interval: 5s
+        base_ejection_time: 30s
+        max_ejection_percent: 50
+    - name: api_settlements
+      type: STRICT_DNS
+      connect_timeout: 1s
+      lb_policy: ROUND_ROBIN
+      load_assignment:
+        cluster_name: api_settlements
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: api-settlements, port_value: 8080 }
+      health_checks:
+        timeout: 5s
+        interval: 10s
+        unhealthy_threshold: 3
+        healthy_threshold: 2
+        http_health_check:
+          path: /healthz
+      circuit_breakers:
+        thresholds:
+          - max_connections: 10000
+            max_pending_requests: 5000
+            max_requests: 30000
+            max_retries: 3
+    - name: api_health
+      type: STRICT_DNS
+      connect_timeout: 1s
+      lb_policy: ROUND_ROBIN
+      load_assignment:
+        cluster_name: api_health
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: api-health, port_value: 8080 }
+    - name: rate_limiter
+      type: STRICT_DNS
+      connect_timeout: 1s
+      lb_policy: ROUND_ROBIN
+      load_assignment:
+        cluster_name: rate_limiter
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: rate-limiter, port_value: 8081 }
