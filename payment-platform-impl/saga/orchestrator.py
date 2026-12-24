@@ -303,4 +303,21 @@ def _run_recovery() -> None:
             except asyncio.TimeoutError:
                 continue
 
-    
+    # Register graceful shutdown signal handlers.
+    for shutdown_signal in (signal.SIGINT, signal.SIGTERM):
+        try:
+            event_loop.add_signal_handler(
+                shutdown_signal,
+                stop_event.set,
+            )
+
+        except NotImplementedError:
+            pass
+
+    emit(logger, "saga_recovery_started")
+
+    event_loop.run_until_complete(_loop())
+
+
+if __name__ == "__main__":  # pragma: no cover
+    _run_recovery()
