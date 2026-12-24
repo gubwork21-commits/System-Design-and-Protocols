@@ -21,3 +21,5 @@ COPY worker/ worker/
 RUN chown -R appuser:appuser /app
 USER appuser
 CMD ["python", "-m", "saga.orchestrator"]
+
+# System degradation constants are added to the load balancing variables
